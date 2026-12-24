@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Admin — Sijan Bastola</title>
+<style>
+  :root{--bg:#0b1120;--card:#151f33;--text:#e2e8f0;--muted:#94a3b8;--accent:#f59e0b;--green:#4ade80;--red:#f87171}
+  *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
+  main{max-width:900px;margin:auto;padding:24px 18px 60px}
+  .card{background:var(--card);border:1px solid #26334d;border-radius:16px;padding:20px;margin:16px 0}
+  h1 span{color:var(--accent)} .muted{color:var(--muted);font-size:14px;line-height:1.55}
+  label{display:block;font-size:13px;color:var(--muted);margin:14px 0 5px}
+  input,textarea{width:100%;font:inherit;padding:11px 12px;border-radius:10px;border:1px solid #334155;background:#0b1120;color:var(--text)}
+  textarea{min-height:74px;resize:vertical} textarea.raw{min-height:420px;font-family:ui-monospace,monospace;font-size:13px}
+  button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:11px 18px;background:var(--accent);color:#111827;cursor:pointer}
+  button.secondary{background:#26334d;color:var(--text)} button:disabled{opacity:.5;cursor:wait}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .field{border-top:1px solid #26334d;padding:6px 0 12px}
+  .tag{background:#26334d;border-radius:6px;padding:1px 7px;font-size:11px;font-weight:700;text-transform:uppercase}
+  #status{white-space:pre-wrap;line-height:1.5} .ok{color:var(--green)} .err{color:var(--red)}
+  a{color:#38bdf8} .hidden{display:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>🔐 Admin <span>— Content Editor</span></h1>
+  <p class="muted">sijanbastola.com.np ko content yaha bata edit gara. Save garda GitHub repo ma commit hunxa ra site ~1 minute ma update hunxa.</p>
+
+  <section class="card" id="loginCard">
+    <h2>GitHub token bata login</h2>
+    <p class="muted">
+      Yo static site ho, tesaile login = timro GitHub token. Token yahi browser session ma matra basxa, katai pathaudaina GitHub bahek.<br><br>
+      Token banaune: GitHub → Settings → Developer settings → <b>Fine-grained tokens</b> → Generate new token →
+      Repository access: <b>Only select repositories → Sijan025/Resume</b> →
+      Permissions: <b>Contents = Read and write</b>. Ani token yaha paste gara.
+      <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Token banaune page khola ↗</a>
+    </p>
+    <label>GitHub token (github_pat_...)</label>
+    <input type="password" id="token" placeholder="github_pat_..." autocomplete="off">
+    <div class="row" style="margin-top:14px">
+      <button id="loginBtn" onclick="login()">Login ra content load gara</button>
+    </div>
+  </section>
+
+  <section class="card hidden" id="editorCard">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Website content</h2>
+      <div class="row">
+        <button class="secondary" onclick="toggleRaw()">Raw HTML</button>
+        <button class="secondary" onclick="logout()">Logout</button>
+      </div>
+    </div>
+    <p class="muted">Text change gara, ani tala <b>Save / Publish</b> thicha. Heading ra paragraph haru edit garna milxa.</p>
+    <input id="search" placeholder="🔍 Search content... (jastai: Python, About, GPA)">
+    <div id="fields"></div>
+    <div id="rawWrap" class="hidden">
+      <label>Raw index.html (advanced — galti bhaye site bigranxa, commit history bata revert garna milxa)</label>
+      <textarea class="raw" id="raw"></textarea>
+    </div>
+    <div class="row" style="margin-top:18px">
+      <button id="saveBtn" onclick="save()">💾 Save / Publish</button>
+      <a href="/" target="_blank" rel="noopener">Website hera ↗</a>
+    </div>
+  </section>
+
+  <p id="status" class="muted"></p>
+</main>
+<script>
+const OWNER = 'Sijan025', REPO = 'Resume', FILE = 'index.html', BRANCH = 'main';
+let token = sessionStorage.getItem('gh-token') || '';
+let fileSha = null, doc = null, editables = [], rawMode = false;
+const $ = id => document.getElementById(id);
+function status(msg, cls=''){ const s=$('status'); s.textContent=msg; s.className=cls; }
+function b64encode(str){ return btoa(String.fromCharCode(...new TextEncoder().encode(str))); }
+function b64decode(b64){ const bin=atob(b64.replace(/\n/g,'')); return new TextDecoder().decode(Uint8Array.from(bin,c=>c.charCodeAt(0))); }
+async function gh(path, opts={}){
+  const r = await fetch('https://api.github.com' + path, {...opts, headers:{
+    'Authorization':'Bearer '+token, 'Accept':'application/vnd.github+json',
+    'X-GitHub-Api-Version':'2022-11-28', ...(opts.headers||{})}});
+  if(!r.ok){ const e = await r.json().catch(()=>({})); throw new Error(r.status+' '+(e.message||r.statusText)); }
+  return r.json();
+}
+async function login(){
+  token = $('token').value.trim() || token;
+  if(!token) return status('Token hala pahila.', 'err');
+  $('loginBtn').disabled = true; status('GitHub bata content load gardai...');
+  try{
+    const user = await gh('/user');
+    const file = await gh(`/repos/${OWNER}/${REPO}/contents/${FILE}?ref=${BRANCH}`);
+    fileSha = file.sha;
+    const html = b64decode(file.content);
+    doc = new DOMParser().parseFromString(html, 'text/html');
+    sessionStorage.setItem('gh-token', token);
+    buildFields(html);
+    $('loginCard').classList.add('hidden');
+    $('editorCard').classList.remove('hidden');
+    status(`✅ Login bhayo: ${user.login}. Content load bhayo — edit garera Save thicha.`, 'ok');
+  }catch(e){
+    status('❌ Login/load bhayena: '+e.message+'\nToken sahi xa? Token ma Resume repo ko Contents Read/Write permission xa ki check gara.', 'err');
+  }finally{ $('loginBtn').disabled=false; }
+}
+function sectionOf(el){ const s=el.closest('section[id],footer,nav'); return s ? (s.id||s.tagName.toLowerCase()) : 'page'; }
+function buildFields(html){
+  $('raw').value = html;
+  editables = [];
+  const els = doc.querySelectorAll('title, h1, h2, h3, p, li');
+  els.forEach(el=>{
+    const text = el.textContent.trim().replace(/\s+/g,' ');
+    if(!text || text.length < 2) return;
+    // Child element bhako (icon/span) heading flatten nagarna skip, tara p/h3 plain matra line
+    if(el.children.length && el.tagName !== 'P') return;
+    if(el.closest('nav')) return;
+    editables.push({el, tag:el.tagName.toLowerCase(), section:sectionOf(el), original:text});
+  });
+  renderFields('');
+}
+function renderFields(q){
+  $('fields').innerHTML='';
+  editables.forEach((item,i)=>{
+    if(q && !(item.original+' '+item.section+' '+item.tag).toLowerCase().includes(q)) return;
+    const wrap=document.createElement('div'); wrap.className='field';
+    const lab=document.createElement('label');
+    lab.innerHTML=`<span class="tag">${item.tag}</span> ${item.section}`;
+    const input=document.createElement(item.original.length>90?'textarea':'input');
+    input.value=item.el.textContent.trim().replace(/\s+/g,' ');
+    input.dataset.index=i;
+    wrap.append(lab,input); $('fields').appendChild(wrap);
+  });
+  if(!$('fields').children.length) $('fields').innerHTML='<p class="muted">Kehi bhettiyena.</p>';
+}
+$('search').addEventListener('input', e=>renderFields(e.target.value.trim().toLowerCase()));
+function toggleRaw(){
+  rawMode=!rawMode;
+  $('rawWrap').classList.toggle('hidden',!rawMode);
+  $('fields').classList.toggle('hidden',rawMode);
+  if(rawMode) $('raw').value = serialize();
+  status(rawMode?'Raw HTML mode: sidhai code edit garna milxa.':'Form mode ma farkiyo.');
+}
+function applyForm(){
+  document.querySelectorAll('#fields [data-index]').forEach(input=>{
+    const item=editables[+input.dataset.index];
+    if(input.value.trim() !== item.original) item.el.textContent = input.value.trim();
+  });
+}
+function serialize(){ applyForm(); return '<!DOCTYPE html>\n' + doc.documentElement.outerHTML; }
+async function save(){
+  if(!confirm('Website ma yo change publish garne ho?')) return;
+  $('saveBtn').disabled=true; status('Publish gardai...');
+  try{
+    const html = rawMode ? $('raw').value : serialize();
+    const res = await gh(`/repos/${OWNER}/${REPO}/contents/${FILE}`, {
+      method:'PUT',
+      body: JSON.stringify({message:'Update website content via admin page', content:b64encode(html), sha:fileSha, branch:BRANCH})
+    });
+    fileSha = res.content.sha;
+    status('✅ Publish bhayo! GitHub Pages le ~1 minute ma site update garxa. Ani sijanbastola.com.np refresh garera hera.', 'ok');
+  }catch(e){
+    status('❌ Save bhayena: '+e.message+'\n409 aayo bhane page refresh garera feri login gara (file aru katai bata change bhako huna sakxa).', 'err');
+  }finally{ $('saveBtn').disabled=false; }
+}
+function logout(){ sessionStorage.removeItem('gh-token'); location.reload(); }
+if(token){ $('token').value=token; login(); }
+</script>
+</body>
+</html>
